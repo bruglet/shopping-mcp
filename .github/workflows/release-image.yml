@@ -46,7 +46,8 @@ jobs:
           docker run -d --name shopping-mcp-ci \
             -p 127.0.0.1:3000:3000 \
             -e SERPENT_API_KEY=unused-ci-placeholder \
-            -e MCP_BEARER_TOKEN=ci-placeholder-not-a-production-secret \
+            -e CF_ACCESS_TEAM_NAME=ci-example \
+            -e CF_ACCESS_AUD="$(printf '%064d' 0)" \
             "$IMAGE_TAG"
           ready=false
           for attempt in {1..20}; do

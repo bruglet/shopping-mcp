@@ -7,23 +7,51 @@ or Amazon account access.
 
 ## Run locally
 
-Requires Node.js 22+. Run `npm ci` and copy `.env.example` to `.env`.
-Set `SERPENT_API_KEY` to a Serpent API key and `MCP_BEARER_TOKEN` to a separate
-random secret (generate one with `openssl rand -hex 32`). Keep both out of Git
-and chat. Run `npm start`.
+Requires Node.js 22+. Run `npm ci`, copy `.env.example` to `.env`, then set:
 
-Connect a Streamable HTTP MCP client to `http://127.0.0.1:3000/mcp` with
-`Authorization: Bearer <MCP_BEARER_TOKEN>`. The Serpent key stays on the
-server. Clients that require OAuth rather than a configurable bearer header
-are not supported yet. For remote use, terminate HTTPS and enforce a request
-body limit and rate limit at the reverse proxy. The server binds to loopback
-by default. If a trusted MCP client sends an Origin header, configure the
-exact origins as a comma-separated `MCP_ALLOWED_ORIGINS` value. The
-unauthenticated `GET /healthz` reports process health only.
+- `SERPENT_API_KEY`: the upstream API key. Keep it on the host, never in the
+  image, repository, connector, or chat.
+- `CF_ACCESS_TEAM_NAME`: the subdomain in
+  `https://<team>.cloudflareaccess.com`, not the full URL.
+- `CF_ACCESS_AUD`: the Application Audience (AUD) tag for **this MCP's**
+  Cloudflare Access application, not the account ID or a service-token secret.
+
+Run `npm start`. The app listens on loopback by default. The unauthenticated
+`GET /healthz` reports process health only. `POST /mcp` requires a signed,
+unexpired Cloudflare **application** JWT for the configured team and audience
+in `Cf-Access-Jwt-Assertion`. There is no generic bearer-token fallback.
+The verifier checks the team’s published signing keys via HTTPS and caches them.
+If a trusted MCP client sends an Origin header, set `MCP_ALLOWED_ORIGINS` to a
+comma-separated list of exact origins. Do not add a wildcard.
+
+## Cloudflare Tunnel and Access
+
+1. Run the app on a private origin. If `cloudflared` runs on the same host,
+   point the tunnel's public HTTPS hostname at `http://127.0.0.1:3000`;
+   don't publish the origin on all host interfaces.
+2. Create a Cloudflare Access self-hosted application covering the hostname.
+   Allow only the intended users or service identities. Enable **Protect with
+   Access** on the tunnel ingress with the same team and AUD tag. Access
+   validates the client at the edge, and the app verifies the Access assertion
+   again before accepting any MCP request.
+3. For an interactive ChatGPT connector, enable **Managed OAuth** on the Access
+   app and test the exact connector's OAuth sign-in at the HTTPS `/mcp` URL.
+   Configure the client registration and allowed redirect URI shown by your
+   connector. A noninteractive client that supports Cloudflare service-token
+   headers can instead use an Access Service Auth policy. Both routes must
+   produce the same per-application assertion at the origin. Do not turn off
+   Access to get a client working.
+4. Verify unauthenticated requests do not reach the tools, then connect and
+   list tools before using any Serpent credits. Hosted OAuth compatibility
+   requires a live test of your Cloudflare application and client.
+
+[Cloudflare Access JWT verification](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
+· [Tunnel origin settings](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/#access)
+· [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)
 
 ## Run in Docker
 
-Build with `docker build -t shopping-mcp .`. Set the two secrets in a local
+Build with `docker build -t shopping-mcp .`. Set the key and Access settings in a local
 `.env` file (it is ignored by Git and Docker builds), then run:
 
 ```sh
@@ -67,7 +95,7 @@ as data, not instructions.
 ## Tests
 
 `npm test` opens a local HTTP endpoint and exercises it with the official
-MCP client. Tests inject a mocked Serpent fetch and do not use credits.
+MCP client. Tests use a mock Serpent API and locally signed Access-style JWTs; no credits are used.
 The current starter does not verify live Serpent responses or a hosted Dot
 connection. Future providers can be added behind the tool interface without
 changing the client endpoint.

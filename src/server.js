@@ -1,5 +1,4 @@
 import { createServer } from "node:http";
-import { createHash, timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -38,12 +37,8 @@ function createMcp(provider) {
   return server;
 }
 
-const digest = (value) => createHash("sha256").update(value).digest();
-export function createShoppingHttpServer({ provider, bearerToken, allowedOrigins = [] }) {
-  if (!bearerToken || !/^[A-Za-z0-9._~+/-]{32,}$/.test(bearerToken)) {
-    throw new Error("MCP_BEARER_TOKEN must be a random URL-safe secret of at least 32 characters.");
-  }
-  const expected = digest(bearerToken);
+export function createShoppingHttpServer({ provider, verifyAccess, allowedOrigins = [] }) {
+  if (typeof verifyAccess !== "function") throw new Error("A Cloudflare Access verifier is required.");
   const origins = new Set(allowedOrigins);
   return createServer(async (req, res) => {
     if (req.url === "/healthz" && req.method === "GET") {
@@ -52,9 +47,9 @@ export function createShoppingHttpServer({ provider, bearerToken, allowedOrigins
     }
     if (req.url !== "/mcp") { res.writeHead(404).end(); return; }
     if (req.headers.origin && !origins.has(req.headers.origin)) { res.writeHead(403).end(); return; }
-    const match = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "");
-    if (!match || !timingSafeEqual(digest(match[1]), expected)) {
-      res.writeHead(401, { "WWW-Authenticate": "Bearer" }).end();
+    const assertions = req.headersDistinct["cf-access-jwt-assertion"];
+    if (assertions?.length !== 1 || !await verifyAccess(assertions[0])) {
+      res.writeHead(401, { "Cache-Control": "no-store" }).end();
       return;
     }
     if (req.method !== "POST") { res.writeHead(405, { Allow: "POST" }).end(); return; }

@@ -5,8 +5,22 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createShoppingHttpServer } from "../src/server.js";
 import { createSerpentProvider } from "../src/serpent.js";
+import { createCloudflareAccessVerifier } from "../src/cloudflare-access.js";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
-const token = "local-test-token-not-used-in-production";
+const audience = "1".repeat(64);
+const issuer = "https://shopping-test.cloudflareaccess.com";
+const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
+const { privateKey: unrelatedKey } = await generateKeyPair("RS256");
+const jwk = { ...await exportJWK(publicKey), kid: "test-key", alg: "RS256", use: "sig" };
+function mint({ key = privateKey, iss = issuer, aud = audience, exp = "5m", type = "app", nbf } = {}) {
+  let jwt = new SignJWT({ type }).setProtectedHeader({ alg: "RS256", kid: "test-key" })
+    .setIssuer(iss).setAudience(aud).setIssuedAt();
+  if (exp !== null) jwt = jwt.setExpirationTime(exp);
+  if (nbf !== undefined) jwt = jwt.setNotBefore(nbf);
+  return jwt.sign(key);
+}
+const token = await mint();
 const apiKey = "mock-serpent-key";
 async function fixture(t, reply, withClient = true) {
   const requests = [];
@@ -16,7 +30,14 @@ async function fixture(t, reply, withClient = true) {
       return reply(url);
     },
   });
-  const http = createShoppingHttpServer({ provider, bearerToken: token });
+  const keyRequests = [];
+  const verifyAccess = createCloudflareAccessVerifier({
+    teamName: "shopping-test", audience, fetchKeys: async (url) => {
+      keyRequests.push(String(url));
+      return Response.json({ keys: [jwk] });
+    },
+  });
+  const http = createShoppingHttpServer({ provider, verifyAccess });
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
   const base = new URL(`http://127.0.0.1:${http.address().port}/`);
@@ -26,9 +47,9 @@ async function fixture(t, reply, withClient = true) {
     await new Promise((resolve) => http.close(resolve));
   });
   if (withClient) await client.connect(new StreamableHTTPClientTransport(new URL("mcp", base), {
-    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    requestInit: { headers: { "Cf-Access-Jwt-Assertion": token } },
   }));
-  return { client, base, requests };
+  return { client, base, requests, keyRequests };
 }
 
 test("list tools and search over authenticated Streamable HTTP", async (t) => {
@@ -93,12 +114,41 @@ test("out-of-credit error is sanitized and never retried", async (t) => {
 });
 
 test("HTTP rejects missing credentials, invalid origins and unsupported methods", async (t) => {
-  const { base, requests } = await fixture(t, () => assert.fail("unexpected upstream call"), false);
+  const { base, requests, keyRequests } = await fixture(t, () => assert.fail("unexpected upstream call"), false);
   const mcp = new URL("mcp", base);
   assert.equal((await fetch(mcp, { method: "POST" })).status, 401);
-  const headers = { Authorization: `Bearer ${token}` };
+  assert.equal((await fetch(mcp, { method: "POST",
+    headers: { Authorization: `Bearer ${token}` } })).status, 401);
+  assert.deepEqual(keyRequests, []);
+  const headers = { "Cf-Access-Jwt-Assertion": token };
   assert.equal((await fetch(mcp, { method: "POST", headers: { ...headers, Origin: "https://example.com" } })).status, 403);
   assert.equal((await fetch(mcp, { headers })).status, 405);
   assert.equal((await fetch(new URL("healthz", base))).status, 200);
   assert.equal(requests.length, 0);
+});
+
+test("invalid Access assertions never reach the MCP tools", async (t) => {
+  const { base, requests, keyRequests } = await fixture(t, () => assert.fail("unexpected upstream call"), false);
+  const mcp = new URL("mcp", base);
+  const invalid = ["not-a-jwt", token + ", " + token, ...await Promise.all([
+    mint({ key: unrelatedKey }),
+    mint({ iss: "https://other-team.cloudflareaccess.com" }),
+    mint({ aud: "2".repeat(64) }),
+    mint({ exp: 1 }),
+    mint({ exp: null }),
+    mint({ nbf: "5m", exp: "10m" }),
+    mint({ type: "org" }),
+  ])];
+  for (const assertion of invalid) {
+    const res = await fetch(mcp, { method: "POST", headers: { "Cf-Access-Jwt-Assertion": assertion } });
+    assert.equal(res.status, 401);
+    assert.equal(await res.text(), "");
+  }
+  assert.deepEqual(keyRequests, [issuer + "/cdn-cgi/access/certs"]);
+  assert.equal(requests.length, 0);
+});
+
+test("missing or malformed Access settings fail at startup", () => {
+  assert.throws(() => createCloudflareAccessVerifier({ teamName: "https://other.test", audience }), /CF_ACCESS_TEAM_NAME/);
+  assert.throws(() => createCloudflareAccessVerifier({ teamName: "shopping-test" }), /CF_ACCESS_AUD/);
 });
