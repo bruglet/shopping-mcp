@@ -1,0 +1,40 @@
+name: Container CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run MCP tests in the build container
+        run: docker build --progress=plain --target test .
+      - name: Build the runtime image
+        run: docker build --progress=plain -t shopping-mcp:ci .
+      - name: Smoke-test the runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'docker logs shopping-mcp-ci || true; docker rm -f shopping-mcp-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name shopping-mcp-ci \
+            -p 127.0.0.1:3000:3000 \
+            -e SERPENT_API_KEY=unused-ci-placeholder \
+            -e MCP_BEARER_TOKEN=ci-placeholder-not-a-production-secret \
+            shopping-mcp:ci
+          curl --fail --silent --show-error --retry 10 --retry-connrefused \
+            --retry-delay 1 --max-time 3 http://127.0.0.1:3000/healthz
+          test "$(docker exec shopping-mcp-ci id -u)" -ne 0
+          code="$(curl --silent --show-error --max-time 3 --output /dev/null \
+            --write-out '%{http_code}' -X POST http://127.0.0.1:3000/mcp)"
+          test "$code" = 401

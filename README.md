@@ -21,6 +21,23 @@ by default. If a trusted MCP client sends an Origin header, configure the
 exact origins as a comma-separated `MCP_ALLOWED_ORIGINS` value. The
 unauthenticated `GET /healthz` reports process health only.
 
+## Run in Docker
+
+Build with `docker build -t shopping-mcp .`. Set the two secrets in a local
+`.env` file (it is ignored by Git and Docker builds), then run:
+
+```sh
+docker run --rm --env-file .env -e HOST=0.0.0.0 -e PORT=3000 \
+  -p 127.0.0.1:3000:3000 shopping-mcp
+```
+
+The container runs as a non-root user. The loopback port mapping keeps the
+service local; for remote use, put it behind an HTTPS reverse proxy. Use
+`docker build --target test .` to run the mocked MCP tests in Docker.
+GitHub Actions runs the tests, builds the runtime image, and smoke-tests
+startup and authentication on pull requests and pushes to `main`. It does
+not publish an image or use a real Serpent key.
+
 ## Tools
 
 - `amazon_search`: One page of public search results, with prices and ratings
