@@ -1,0 +1,86 @@
+name: Build release image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Docker image tag, e.g. 0.1.0 or 0.2.0-rc.1'
+        type: string
+        required: true
+      export_image:
+        description: 'Save the image artifact (uncheck for a validation-only build)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run MCP tests in the build container
+        run: docker build --progress=plain --target test .
+      - name: Validate the requested version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ${#VERSION} -gt 80 || ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ ]]; then
+            echo 'Use a version such as 0.1.0 or 0.2.0-rc.1.' >&2
+            exit 1
+          fi
+          printf 'IMAGE_TAG=shopping-mcp:%s\n' "$VERSION" >> "$GITHUB_ENV"
+      - name: Build the runtime image
+        run: docker build --progress=plain -t "$IMAGE_TAG" .
+      - name: Smoke-test the runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'docker logs shopping-mcp-ci || true; docker rm -f shopping-mcp-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name shopping-mcp-ci \
+            -p 127.0.0.1:3000:3000 \
+            -e SERPENT_API_KEY=unused-ci-placeholder \
+            -e MCP_BEARER_TOKEN=ci-placeholder-not-a-production-secret \
+            "$IMAGE_TAG"
+          ready=false
+          for attempt in {1..20}; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:3000/healthz; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != true ]]; then
+            echo 'Container did not become ready.' >&2
+            exit 1
+          fi
+          test "$(docker exec shopping-mcp-ci id -u)" -ne 0
+          code="$(curl --silent --show-error --max-time 3 --output /dev/null \
+            --write-out '%{http_code}' -X POST http://127.0.0.1:3000/mcp)"
+          test "$code" = 401
+      - name: Export the container image
+        if: inputs.export_image
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          docker save "$IMAGE_TAG" | gzip -n > "shopping-mcp-${VERSION}.tar.gz"
+          sha256sum "shopping-mcp-${VERSION}.tar.gz" > "shopping-mcp-${VERSION}.tar.gz.sha256"
+      - name: Save the image to this private workflow run
+        if: inputs.export_image
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: shopping-mcp-${{ inputs.version }}
+          path: |
+            shopping-mcp-${{ inputs.version }}.tar.gz
+            shopping-mcp-${{ inputs.version }}.tar.gz.sha256
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error

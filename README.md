@@ -34,9 +34,18 @@ docker run --rm --env-file .env -e HOST=0.0.0.0 -e PORT=3000 \
 The container runs as a non-root user. The loopback port mapping keeps the
 service local; for remote use, put it behind an HTTPS reverse proxy. Use
 `docker build --target test .` to run the mocked MCP tests in Docker.
-GitHub Actions runs the tests, builds the runtime image, and smoke-tests
-startup and authentication on pull requests and pushes to `main`. It does
-not publish an image or use a real Serpent key.
+Pushes and pull requests targeting `main` run the MCP tests only; they
+do not build a Docker image. When a version is ready, open **Actions →
+Build release image → Run workflow**, choose `main`, and enter the version
+(e.g. `0.1.0`). The workflow runs tests in Docker, builds the versioned
+Linux/amd64 image, and checks startup, non-root execution, and authentication.
+
+Download the image archive and checksum from the private workflow run's
+Artifacts section (retained for 14 days). Extract the artifact ZIP, verify
+with `sha256sum -c shopping-mcp-0.1.0.tar.gz.sha256`, then import with
+`docker load -i shopping-mcp-0.1.0.tar.gz`. Use `shopping-mcp:0.1.0` in
+the run command above. No workflow publishes to a registry, deploys, or
+uses a real Serpent key.
 
 ## Tools
 
