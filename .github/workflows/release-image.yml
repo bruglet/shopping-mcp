@@ -7,13 +7,18 @@ on:
         description: 'Docker image tag, e.g. 0.1.0 or 0.2.0-rc.1'
         type: string
         required: true
-      export_image:
-        description: 'Save the image artifact (uncheck for a validation-only build)'
+      publish_image:
+        description: 'Publish the tested image to GitHub Container Registry'
         type: boolean
         default: true
+      export_image:
+        description: 'Also save an offline image archive'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  packages: write
 
 jobs:
   container:
@@ -37,7 +42,15 @@ jobs:
           fi
           printf 'IMAGE_TAG=shopping-mcp:%s\n' "$VERSION" >> "$GITHUB_ENV"
       - name: Build the runtime image
-        run: docker build --progress=plain -t "$IMAGE_TAG" .
+        env:
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+          REVISION: ${{ github.sha }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          docker build --progress=plain -t "$IMAGE_TAG" \
+            --label "org.opencontainers.image.source=$SOURCE_URL" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            --label "org.opencontainers.image.version=$VERSION" .
       - name: Smoke-test the runtime
         shell: bash
         run: |
@@ -74,7 +87,7 @@ jobs:
           set -euo pipefail
           docker save "$IMAGE_TAG" | gzip -n > "shopping-mcp-${VERSION}.tar.gz"
           sha256sum "shopping-mcp-${VERSION}.tar.gz" > "shopping-mcp-${VERSION}.tar.gz.sha256"
-      - name: Save the image to this private workflow run
+      - name: Save the offline image archive
         if: inputs.export_image
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
@@ -85,3 +98,22 @@ jobs:
           compression-level: 0
           retention-days: 14
           if-no-files-found: error
+      - name: Publish the tested image to GHCR
+        if: inputs.publish_image
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${REPOSITORY,,}:${VERSION}"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          docker tag "$IMAGE_TAG" "$image"
+          docker push "$image"
+          docker manifest inspect "$image" >/dev/null
+          printf 'Published `%s`\n' "$image" >> "$GITHUB_STEP_SUMMARY"

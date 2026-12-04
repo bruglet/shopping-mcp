@@ -68,12 +68,21 @@ Build release image → Run workflow**, choose `main`, and enter the version
 (e.g. `0.1.0`). The workflow runs tests in Docker, builds the versioned
 Linux/amd64 image, and checks startup, non-root execution, and authentication.
 
-Download the image archive and checksum from the private workflow run's
-Artifacts section (retained for 14 days). Extract the artifact ZIP, verify
-with `sha256sum -c shopping-mcp-0.1.0.tar.gz.sha256`, then import with
-`docker load -i shopping-mcp-0.1.0.tar.gz`. Use `shopping-mcp:0.1.0` in
-the run command above. No workflow publishes to a registry, deploys, or
-uses a real Serpent key.
+After the checks pass, the workflow publishes the same tested image to
+[GitHub Container Registry](https://github.com/bruglet/shopping-mcp/pkgs/container/shopping-mcp).
+Use the versioned image reference in your Quadlet:
+
+```ini
+[Container]
+Image=ghcr.io/bruglet/shopping-mcp:0.1.0
+```
+
+Or pull it with `podman pull ghcr.io/bruglet/shopping-mcp:0.1.0`.
+Keep the Serpent key and Cloudflare settings in the host's environment file.
+For validation without publishing, uncheck **Publish the tested image to
+GitHub Container Registry**. To save an offline archive and checksum as
+workflow artifacts, check **Also save an offline image archive**.
+The release workflow does not deploy or use a real Serpent key.
 
 ## Tools
 
