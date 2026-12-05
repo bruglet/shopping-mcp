@@ -99,7 +99,11 @@ test("Bright Data exposes only Amazon tools and caps keyword discovery", async (
   const { client, requests } = await fixture(t, (url) => {
     if (url.pathname.endsWith("/trigger")) return Response.json({ snapshot_id: "sd_example" });
     if (++polls === 1) return Response.json({ status: "running" }, { status: 202 });
-    return Response.json([{ asin, brand: "Anker", title_clean: "Anker Nano 30W", final_price: 15.99 }]);
+    return Response.json([
+      { asin, brand: "Anker", title_clean: "Anker Nano 30W", final_price: 15.99,
+        sponsered: true, is_coupon: false, amazon_prime: true, rank_on_page: 4 },
+      { asin: "B0B42T3Y48", title: "Anker Lilac Purple" },
+    ]);
   });
   assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name),
     ["amazon_search", "amazon_product", "amazon_reviews"]);
@@ -119,6 +123,14 @@ test("Bright Data exposes only Amazon tools and caps keyword discovery", async (
   assert.equal(requests[1].options.method, "GET");
   assert.equal(result.results[0].title, "Anker Nano 30W");
   assert.equal(result.results[0].price, 15.99);
+  assert.equal(result.results[0].sponsored, true);
+  assert.equal(result.results[0].hasCoupon, false);
+  assert.equal(result.results[0].primeEligible, true);
+  assert.equal(result.results[0].rankOnPage, 4);
+  assert.equal(result.results[1].primeEligible, null);
+  assert.equal(result.results[1].hasCoupon, null);
+  assert.equal(result.results[1].sponsored, null);
+  assert.equal(result.results[1].rankOnPage, null);
   assert.equal(result.results[0].deliveryScope, "generic_not_zip_specific");
 });
 
@@ -131,13 +143,21 @@ test("Bright Data product preserves coupon and ZIP delivery; reviews are separat
     return Response.json(url.pathname.endsWith("sd_reviews")
       ? [{ review_text: "Compact charger", review_header: "Helpful", rating: 5, is_verified: true, author_name: "Not needed" }]
       : [{ asin, title: "Full title", final_price: 15.99, zipcode: "90031",
-        coupon_description: "Save $2 with coupon", delivery: ["Free delivery Thursday"] }]);
+        coupon_description: "Save $2 with coupon", delivery: ["Free delivery Thursday"], amazon_prime: false,
+        variations: [{ asin: "B0B42T3Y48", name: "Lilac Purple 1 pack", color: "Lilac Purple",
+          size: "1 pack", price: 16.99, currency: "USD" }, null, { asin: "not-an-asin" }] }]);
   });
   const { structuredContent: product } = await client.callTool({ name: "amazon_product", arguments: { asin, zip: "90031" } });
   assert.deepEqual(JSON.parse(requests[0].options.body), [{ url: `https://www.amazon.com/dp/${asin}`, zipcode: "90031" }]);
   assert.equal(product.deliveryScope, "zip_specific_estimate");
   assert.equal(product.deliveryText, "Free delivery Thursday");
   assert.equal(product.couponLabel, "Save $2 with coupon");
+  assert.equal(product.hasCoupon, true);
+  assert.equal(product.primeEligible, false);
+  assert.deepEqual(product.variants, [{
+    asin: "B0B42T3Y48", url: "https://www.amazon.com/dp/B0B42T3Y48", name: "Lilac Purple 1 pack",
+    color: "Lilac Purple", size: "1 pack", price: 16.99, currency: "USD",
+  }]);
   assert.deepEqual(product.reviewSample, []);
   const { structuredContent: result } = await client.callTool({ name: "amazon_reviews", arguments: { asin, limit: 1 } });
   assert.equal(JSON.parse(requests[2].options.body)[0].max_reviews, 1);

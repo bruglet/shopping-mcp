@@ -11,12 +11,16 @@ const bool = (v) => typeof v === "boolean" ? v : null;
 const array = (v) => Array.isArray(v) ? v : [];
 const scope = (zip) => zip ? "zip_specific_estimate" : "generic_not_zip_specific";
 const productUrl = (asin) => `https://www.amazon.com/dp/${asin}`;
+const validAsin = (v) => typeof v === "string" && /^[A-Z0-9]{10}$/.test(v);
+const couponLabel = (r) => text(r.coupon_description) ?? text(r.coupon);
 const card = (r) => ({
   asin: text(r.asin), url: productUrl(r.asin), title: text(r.title_clean) ?? text(r.title),
   price: number(r.final_price), listPrice: number(r.initial_price), currency: text(r.currency),
   discount: text(r.discount), rating: number(r.rating), ratingsTotal: number(r.reviews_count),
   deliveryText: array(r.delivery).filter(text).join(" | ") || text(r.delivery),
-  couponLabel: text(r.coupon_description) ?? text(r.coupon), hasCoupon: bool(r.coupon),
+  couponLabel: couponLabel(r), hasCoupon: bool(r.is_coupon) ?? bool(r.coupon) ?? (couponLabel(r) ? true : null),
+  primeEligible: bool(r.amazon_prime) ?? bool(r.is_prime),
+  sponsored: bool(r.sponsored) ?? bool(r.sponsered),
 });
 
 export function createBrightDataProvider({ apiKey, fetchImpl = fetch, wait = sleep }) {
@@ -84,8 +88,8 @@ export function createBrightDataProvider({ apiKey, fetchImpl = fetch, wait = sle
     async search({ query, marketplace, zip, limit }) {
       const rows = await collect("search", products, { keyword: query, ...(zip ? { zipcode: zip } : {}) }, limit);
       return { provider: "bright-data", marketplace, query, limit,
-        results: rows.filter((r) => /^[A-Z0-9]{10}$/.test(r.asin ?? "")).slice(0, limit).map((r) => ({
-          ...card(r), sponsored: bool(r.sponsored), deliveryScope: scope(zip && r.zipcode === zip),
+        results: rows.filter((r) => validAsin(r.asin)).slice(0, limit).map((r) => ({
+          ...card(r), rankOnPage: number(r.rank_on_page), deliveryScope: scope(zip && r.zipcode === zip),
         })),
       };
     },
@@ -100,6 +104,10 @@ export function createBrightDataProvider({ apiKey, fetchImpl = fetch, wait = sle
         brand: text(row.brand), availability: text(row.availability), soldBy: text(row.buybox_seller),
         shipsFrom: text(row.ships_from), bullets: array(row.features).filter(text),
         deliveryScope: scope(zip && row.zipcode === zip),
+        variants: array(row.variations).filter((v) => validAsin(v?.asin)).map((v) => ({
+          asin: v.asin, url: productUrl(v.asin), name: text(v.name), color: text(v.color),
+          size: text(v.size), price: number(v.price), currency: text(v.currency),
+        })),
         reviewSample: review ? [{ body: review }] : [], reviewsAreSample: true,
       };
     },

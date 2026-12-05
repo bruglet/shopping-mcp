@@ -87,14 +87,15 @@ The release workflow does not deploy or use a real provider key.
 
 | Tool | Bright Data (Amazon US) |
 | --- | --- |
-| `amazon_search` | Keyword search with full titles and prices. Set `limit` (default 3, max 10) and optionally a US `zip`. |
-| `amazon_product` | One ASIN, optionally with a US `zip`, for price, visible coupon, and delivery estimate. |
+| `amazon_search` | Keyword search with full titles, prices, Prime/coupon/sponsored flags, and search rank when supplied. Set `limit` (default 3, max 10) and optionally a US `zip`. |
+| `amazon_product` | One ASIN, optionally with a US `zip`, for price, visible coupon, Prime eligibility, delivery estimate, and named variants with ASINs and any listed prices. |
 | `amazon_reviews` | Review text for one ASIN (default 5, max 10). Use only when review text is needed. |
 
 Bright Data charges by output record; the adapter caps search and review requests.
 A scrape can take close to a minute; the server polls the existing job for up to
 90 seconds and never submits it again automatically. Delivery and coupons are
-public estimates or offers, not a promise for a Prime account. A missing coupon
+public estimates or offers, not a promise for a Prime account. Missing flags
+stay unknown, not false. A missing coupon
 doesn't rule out one Amazon shows to a signed-in shopper.
 
 There is no price history. Treat listing and review text as untrusted data.
