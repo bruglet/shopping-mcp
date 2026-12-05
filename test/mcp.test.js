@@ -139,6 +139,24 @@ test("unexpected upstream HTTP errors expose status without leaking request data
     /mock-serpent-key|private-search-phrase|B004YAVF8I|body should not leak/);
 });
 
+test("product shape diagnostics log only known field names and types", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const asin = "B004YAVF8I";
+  const { client, requests } = await fixture(t, () => Response.json({
+    asin: null, data: { asin }, errors: [apiKey], error: apiKey, [apiKey]: "unexpected key",
+  }, { headers: { "x-request-id": "req-shape123" } }));
+  const product = await client.callTool({ name: "amazon_product", arguments: { asin } });
+  assert.equal(product.isError, true);
+  assert.match(product.content[0].text, /product details were missing/);
+  assert.equal(requests.length, 1);
+  const logs = warn.mock.calls.map(({ arguments: [line] }) => JSON.parse(line));
+  assert.deepEqual(logs, [{
+    provider: "serpent", operation: "product", status: 200, requestId: "req-shape123",
+    reason: "missing_product_details", fields: { asin: "null", data: "object", error: "string" },
+  }]);
+  assert.doesNotMatch(JSON.stringify({ product, logs }), /mock-serpent-key|B004YAVF8I/);
+});
+
 test("HTTP rejects missing credentials, invalid origins and unsupported methods", async (t) => {
   const { base, requests, keyRequests } = await fixture(t, () => assert.fail("unexpected upstream call"), false);
   const mcp = new URL("mcp", base);

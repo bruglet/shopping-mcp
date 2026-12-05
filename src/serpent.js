@@ -24,6 +24,12 @@ export class ProviderError extends Error {}
 
 export function createSerpentProvider({ apiKey, fetchImpl = fetch }) {
   if (!apiKey?.trim()) throw new Error("SERPENT_API_KEY is required");
+  function logResponse(res, operation, details) {
+    const requestId = ["x-request-id", "cf-ray"].map((name) => res.headers.get(name))
+      .find((id) => id && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(id) && !id.includes(apiKey.trim()));
+    console.warn(JSON.stringify({ provider: "serpent", operation, status: res.status, requestId, ...details }));
+  }
+
   async function get(path, params) {
     const url = new URL(path, origin);
     for (const [key, value] of Object.entries(params)) {
@@ -40,11 +46,7 @@ export function createSerpentProvider({ apiKey, fetchImpl = fetch }) {
       throw new ProviderError("Could not reach Serpent, or the request timed out. It was not retried.");
     }
     if (!res.ok) {
-      const requestId = ["x-request-id", "cf-ray"].map((name) => res.headers.get(name))
-        .find((id) => id && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(id) && !id.includes(apiKey.trim()));
-      console.warn(JSON.stringify({
-        provider: "serpent", operation: path.split("/").at(-1), status: res.status, requestId,
-      }));
+      logResponse(res, path.split("/").at(-1));
       if (res.body) await res.body.cancel().catch(() => {});
       throw new ProviderError(errors[res.status] ?? `Serpent returned HTTP ${res.status}.`);
     }
@@ -55,12 +57,12 @@ export function createSerpentProvider({ apiKey, fetchImpl = fetch }) {
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       throw new ProviderError("Serpent returned an unexpected response.");
     }
-    return data;
+    return { data, response: res };
   }
 
   return {
     async search({ query, marketplace, page, language }) {
-      const data = await get("/api/amazon/search", { q: query, domain: marketplace, page, language });
+      const { data } = await get("/api/amazon/search", { q: query, domain: marketplace, page, language });
       if (!Array.isArray(data.results)) throw new ProviderError("Serpent search results were missing.");
       return {
         provider: "serpent", marketplace, query: text(data.search_term) ?? query,
@@ -72,8 +74,17 @@ export function createSerpentProvider({ apiKey, fetchImpl = fetch }) {
       };
     },
     async product({ asin, marketplace, language }) {
-      const data = await get("/api/amazon/product", { asin, domain: marketplace, language });
-      if (!text(data.asin)) throw new ProviderError("Serpent product details were missing.");
+      const { data, response } = await get("/api/amazon/product", { asin, domain: marketplace, language });
+      if (!text(data.asin)) {
+        // Allowlist names as well as types; arbitrary keys can also contain sensitive data.
+        const fields = Object.fromEntries(
+          ["asin", "title", "data", "product", "result", "results", "error", "message", "code", "status", "success"]
+            .filter((key) => Object.hasOwn(data, key))
+            .map((key) => [key, data[key] === null ? "null" : Array.isArray(data[key]) ? "array" : typeof data[key]]),
+        );
+        logResponse(response, "product", { reason: "missing_product_details", fields });
+        throw new ProviderError("Serpent product details were missing.");
+      }
       const reviewSample = array(data.reviews).filter((r) => r && typeof r === "object").map((r) => ({
         title: text(r.title), body: text(r.body), rating: number(r.rating),
         date: text(r.date), verifiedPurchase: bool(r.verified_purchase),
