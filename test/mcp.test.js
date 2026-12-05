@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createShoppingHttpServer } from "../src/server.js";
+import { createBrightDataProvider } from "../src/bright-data.js";
 import { createSerpentProvider } from "../src/serpent.js";
 import { createCloudflareAccessVerifier } from "../src/cloudflare-access.js";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -22,12 +23,12 @@ function mint({ key = privateKey, iss = issuer, aud = audience, exp = "5m", type
 }
 const token = await mint();
 const apiKey = "mock-serpent-key";
-async function fixture(t, reply, withClient = true) {
+async function fixture(t, reply, withClient = true, createProvider = createSerpentProvider) {
   const requests = [];
-  const provider = createSerpentProvider({
+  const provider = createProvider({
     apiKey, fetchImpl: async (url, options) => {
       requests.push({ url, options });
-      return reply(url);
+      return reply(url, options);
     },
   });
   const keyRequests = [];
@@ -221,4 +222,71 @@ test("invalid Access assertions never reach the MCP tools", async (t) => {
 test("missing or malformed Access settings fail at startup", () => {
   assert.throws(() => createCloudflareAccessVerifier({ teamName: "https://other.test", audience }), /CF_ACCESS_TEAM_NAME/);
   assert.throws(() => createCloudflareAccessVerifier({ teamName: "shopping-test" }), /CF_ACCESS_AUD/);
+});
+
+const brightFixture = (t, reply) => fixture(t, reply, true, (options) =>
+  createBrightDataProvider({ ...options, wait: async () => {} }));
+
+test("Bright Data exposes only Amazon tools and caps keyword discovery", async (t) => {
+  let polls = 0;
+  const asin = "B0B2MLRF93";
+  const { client, requests } = await brightFixture(t, (url) => {
+    if (url.pathname.endsWith("/trigger")) return Response.json({ snapshot_id: "sd_example" });
+    if (++polls === 1) return Response.json({ status: "running" }, { status: 202 });
+    return Response.json([{ asin, brand: "Anker", title_clean: "Anker Nano 30W", final_price: 15.99 }]);
+  });
+  assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name),
+    ["amazon_search", "amazon_product", "amazon_reviews"]);
+  const invalid = await client.callTool({ name: "amazon_search", arguments: { query: "charger", limit: 11 } });
+  assert.equal(invalid.isError, true);
+  assert.equal(requests.length, 0);
+  const { structuredContent: result } = await client.callTool({
+    name: "amazon_search", arguments: { query: "Anker charger", zip: "90031" },
+  });
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0].url.origin, "https://api.brightdata.com");
+  assert.equal(requests[0].url.searchParams.get("discover_by"), "keyword");
+  assert.deepEqual(JSON.parse(requests[0].options.body),
+    { input: [{ keyword: "Anker charger", zipcode: "90031" }], limit_per_input: 3 });
+  assert.equal(requests[0].options.headers.Authorization, `Bearer ${apiKey}`);
+  assert.equal(requests[0].options.redirect, "error");
+  assert.equal(requests[1].options.method, "GET");
+  assert.equal(result.results[0].title, "Anker Nano 30W");
+  assert.equal(result.results[0].price, 15.99);
+  assert.equal(result.results[0].deliveryScope, "generic_not_zip_specific");
+});
+
+test("Bright Data product preserves coupon and ZIP delivery; reviews are separate", async (t) => {
+  const asin = "B0B2MLRF93";
+  const { client, requests } = await brightFixture(t, (url) => {
+    if (url.pathname.endsWith("/trigger")) {
+      return Response.json({ snapshot_id: url.searchParams.get("dataset_id") === "gd_le8e811kzy4ggddlq" ? "sd_reviews" : "sd_product" });
+    }
+    return Response.json(url.pathname.endsWith("sd_reviews")
+      ? [{ review_text: "Compact charger", review_header: "Helpful", rating: 5, is_verified: true, author_name: "Not needed" }]
+      : [{ asin, title: "Full title", final_price: 15.99, zipcode: "90031",
+        coupon_description: "Save $2 with coupon", delivery: ["Free delivery Thursday"] }]);
+  });
+  const { structuredContent: product } = await client.callTool({ name: "amazon_product", arguments: { asin, zip: "90031" } });
+  assert.deepEqual(JSON.parse(requests[0].options.body), [{ url: `https://www.amazon.com/dp/${asin}`, zipcode: "90031" }]);
+  assert.equal(product.deliveryScope, "zip_specific_estimate");
+  assert.equal(product.deliveryText, "Free delivery Thursday");
+  assert.equal(product.couponLabel, "Save $2 with coupon");
+  assert.deepEqual(product.reviewSample, []);
+  const { structuredContent: result } = await client.callTool({ name: "amazon_reviews", arguments: { asin, limit: 1 } });
+  assert.equal(JSON.parse(requests[2].options.body)[0].max_reviews, 1);
+  assert.equal(result.reviews[0].body, "Compact charger");
+  assert.equal(result.reviews[0].verifiedPurchase, true);
+  assert.equal(result.reviews[0].author_name, undefined);
+});
+
+test("Bright Data errors do not leak bodies or start a second job", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const { client, requests } = await brightFixture(t, () => new Response(apiKey, { status: 429 }));
+  const result = await client.callTool({ name: "amazon_search", arguments: { query: "charger" } });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /rate limit/);
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(apiKey));
+  assert.equal(requests.length, 1);
+  assert.equal(warn.mock.calls.length, 1);
 });

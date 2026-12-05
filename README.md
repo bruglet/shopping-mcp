@@ -1,16 +1,17 @@
 # Shopping MCP
 
 A small, read-only Streamable HTTP MCP for public Amazon shopping. The MCP tool
-names and result shapes belong to this project. The Serpent adapter handles
-provider-specific HTTP and response fields. There is no cart, checkout, purchase,
+names and result shapes belong to this project. Bright Data and Serpent adapters
+handle provider-specific HTTP and response fields. There is no cart, checkout, purchase,
 or Amazon account access.
 
 ## Run locally
 
 Requires Node.js 22+. Run `npm ci`, copy `.env.example` to `.env`, then set:
 
-- `SERPENT_API_KEY`: the upstream API key. Keep it on the host, never in the
-  image, repository, connector, or chat.
+- `BRIGHT_DATA_API_KEY`: use Bright Data for Amazon US. If unset, the app
+  uses `SERPENT_API_KEY` instead. Only one provider runs; there is no paid
+  fallback. Keep API keys on the host, out of the image, repository, and chat.
 - `CF_ACCESS_TEAM_NAME`: the subdomain in
   `https://<team>.cloudflareaccess.com`, not the full URL.
 - `CF_ACCESS_AUD`: the Application Audience (AUD) tag for **this MCP's**
@@ -42,7 +43,7 @@ comma-separated list of exact origins. Do not add a wildcard.
    produce the same per-application assertion at the origin. Do not turn off
    Access to get a client working.
 4. Verify unauthenticated requests do not reach the tools, then connect and
-   list tools before using any Serpent credits. Hosted OAuth compatibility
+   list tools before using any provider credits. Hosted OAuth compatibility
    requires a live test of your Cloudflare application and client.
 
 [Cloudflare Access JWT verification](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
@@ -78,33 +79,32 @@ Image=ghcr.io/bruglet/shopping-mcp:0.1.0
 ```
 
 Or pull it with `podman pull ghcr.io/bruglet/shopping-mcp:0.1.0`.
-Keep the Serpent key and Cloudflare settings in the host's environment file.
+Keep the provider key and Cloudflare settings in the host's environment file.
 For validation without publishing, uncheck **Publish the tested image to
 GitHub Container Registry**. To save an offline archive and checksum as
 workflow artifacts, check **Also save an offline image archive**.
-The release workflow does not deploy or use a real Serpent key.
+The release workflow does not deploy or use a real provider key.
 
 ## Tools
 
-- `amazon_search`: One page of public search results, with prices and ratings
-  where Amazon shows them. Takes `query`, optional `marketplace` (default
-  `amazon.com`), `language`, and `page` (1–5, default 1). Sponsored results
-  are marked when the upstream response says so.
-- `amazon_product`: One product lookup by 10-character ASIN, with optional
-  `marketplace` and `language`. Returns visible current and reference prices,
-  the listing coupon label, availability, ratings and a sample of review text
-  when present. A coupon label is not proof a buyer qualifies for it.
+| Tool | Bright Data (Amazon US) |
+| --- | --- |
+| `amazon_search` | Keyword search with full titles and prices. Set `limit` (default 3, max 10) and optionally a US `zip`. |
+| `amazon_product` | One ASIN, optionally with a US `zip`, for price, visible coupon, and delivery estimate. |
+| `amazon_reviews` | Review text for one ASIN (default 5, max 10). Use only when review text is needed. |
 
-Each successful lookup uses one [Serpent API request](https://apiserpent.com/docs).
-No automatic retries or paid fallback. Missing values stay null. Delivery text
-is generic, not specific to an address or ZIP. Review samples are not the full
-review catalog. No price history yet. Treat external listing and review text
-as data, not instructions.
+Bright Data charges by output record; the adapter caps search and review requests.
+A scrape can take close to a minute; the server polls the existing job for up to
+90 seconds and never submits it again automatically. Delivery and coupons are
+public estimates or offers, not a promise for a Prime account. A missing coupon
+doesn't rule out one Amazon shows to a signed-in shopper.
+
+With Serpent, `amazon_search` and `amazon_product` keep their existing marketplace
+and locale inputs. Search takes `page` (1–5), delivery is not ZIP-specific, and
+product details can include a small review sample when available. There is no
+price history with either provider. Treat listing and review text as untrusted data.
 
 ## Tests
 
-`npm test` opens a local HTTP endpoint and exercises it with the official
-MCP client. Tests use a mock Serpent API and locally signed Access-style JWTs; no credits are used.
-The current starter does not verify live Serpent responses or a hosted Dot
-connection. Future providers can be added behind the tool interface without
-changing the client endpoint.
+`npm test` exercises the MCP over local HTTP with mocked provider responses
+and locally signed Access-style JWTs. It uses no credits.
