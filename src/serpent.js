@@ -74,13 +74,14 @@ export function createSerpentProvider({ apiKey, fetchImpl = fetch }) {
       };
     },
     async product({ asin, marketplace, language }) {
-      const { data, response } = await get("/api/amazon/product", { asin, domain: marketplace, language });
+      const { data: payload, response } = await get("/api/amazon/product", { asin, domain: marketplace, language });
+      const data = payload.success === true && text(payload.product?.asin) ? payload.product : payload;
       if (!text(data.asin)) {
         // Allowlist names as well as types; arbitrary keys can also contain sensitive data.
         const fields = Object.fromEntries(
           ["asin", "title", "data", "product", "result", "results", "error", "message", "code", "status", "success"]
-            .filter((key) => Object.hasOwn(data, key))
-            .map((key) => [key, data[key] === null ? "null" : Array.isArray(data[key]) ? "array" : typeof data[key]]),
+            .filter((key) => Object.hasOwn(payload, key))
+            .map((key) => [key, payload[key] === null ? "null" : Array.isArray(payload[key]) ? "array" : typeof payload[key]]),
         );
         logResponse(response, "product", { reason: "missing_product_details", fields });
         throw new ProviderError("Serpent product details were missing.");

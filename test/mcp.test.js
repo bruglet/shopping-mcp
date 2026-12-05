@@ -97,6 +97,32 @@ test("product preserves coupon text and marks reviews as a sample", async (t) =>
   assert.equal(result.ratingsTotal, 500);
 });
 
+test("product unwraps a successful Serpent response", async (t) => {
+  const asin = "B004YAVF8I";
+  const { client, requests } = await fixture(t, () => Response.json({
+    success: true,
+    product: { asin, title: "Example product", price: 20, coupon: "Save 10%", reviews: [{ body: "Solid" }] },
+  }));
+  const { structuredContent: result } = await client.callTool({ name: "amazon_product", arguments: { asin } });
+  assert.equal(requests.length, 1);
+  assert.equal(result.asin, asin);
+  assert.equal(result.title, "Example product");
+  assert.equal(result.price, 20);
+  assert.equal(result.couponLabel, "Save 10%");
+  assert.equal(result.reviewSample[0].body, "Solid");
+});
+
+test("product does not unwrap a failed Serpent response", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const asin = "B004YAVF8I";
+  const { client, requests } = await fixture(t, () => Response.json({ success: false, product: { asin } }));
+  const result = await client.callTool({ name: "amazon_product", arguments: { asin } });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /product details were missing/);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(warn.mock.calls[0].arguments[0]).fields, { product: "object", success: "boolean" });
+});
+
 test("invalid input makes no provider request", async (t) => {
   const { client, requests } = await fixture(t, () => assert.fail("unexpected upstream call"));
   const invalid = await client.callTool({ name: "amazon_search", arguments: { query: "  ", page: 6 } });
