@@ -69,6 +69,8 @@ Linux/amd64 image, and checks startup, non-root execution, and authentication.
 
 After the checks pass, the workflow publishes the same tested image to
 [GitHub Container Registry](https://github.com/bruglet/shopping-mcp/pkgs/container/shopping-mcp).
+Stable releases also update the `latest` tag. A Quadlet that tracks this tag
+can use `AutoUpdate=registry` to pull new releases.
 Use the versioned image reference in your Quadlet:
 
 ```ini

@@ -117,3 +117,10 @@ jobs:
           docker push "$image"
           docker manifest inspect "$image" >/dev/null
           printf 'Published `%s`\n' "$image" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$VERSION" != *-* ]]; then
+            latest="ghcr.io/${REPOSITORY,,}:latest"
+            docker tag "$IMAGE_TAG" "$latest"
+            docker push "$latest"
+            docker manifest inspect "$latest" >/dev/null
+            printf 'Published `%s`\n' "$latest" >> "$GITHUB_STEP_SUMMARY"
+          fi
