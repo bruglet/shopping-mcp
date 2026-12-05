@@ -107,14 +107,25 @@ test("Bright Data exposes only Amazon tools and caps keyword discovery", async (
       { asin: "B0B42T3Y48", title: "Anker Lilac Purple" },
     ]);
   });
-  assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name),
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((tool) => tool.name),
     ["amazon_search", "amazon_product", "amazon_reviews"]);
+  for (const tool of tools) {
+    assert.equal(tool.outputSchema.type, "object");
+    assert.deepEqual(tool.annotations, {
+      readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true,
+    });
+    for (const parameter of Object.values(tool.inputSchema.properties)) {
+      assert.ok(parameter.description);
+    }
+  }
   const invalid = await client.callTool({ name: "amazon_search", arguments: { query: "charger", limit: 11 } });
   assert.equal(invalid.isError, true);
   assert.equal(requests.length, 0);
-  const { structuredContent: result } = await client.callTool({
+  const { structuredContent: result, content } = await client.callTool({
     name: "amazon_search", arguments: { query: "Anker charger", zip: "90031" },
   });
+  assert.deepEqual(JSON.parse(content[0].text), result);
   assert.equal(requests.length, 4);
   assert.equal(requests[0].url.origin, "https://api.brightdata.com");
   assert.equal(requests[0].url.searchParams.get("discover_by"), "keyword");
@@ -150,7 +161,10 @@ test("Bright Data product preserves coupon and ZIP delivery; reviews are separat
         variations: [{ asin: "B0B42T3Y48", name: "Lilac Purple 1 pack", color: "Lilac Purple",
           size: "1 pack", price: 16.99, currency: "USD" }, null, { asin: "not-an-asin" }] }]);
   });
-  const { structuredContent: product } = await client.callTool({ name: "amazon_product", arguments: { asin, zip: "90031" } });
+  const { structuredContent: product, content: productContent } = await client.callTool({
+    name: "amazon_product", arguments: { asin, zip: "90031" },
+  });
+  assert.deepEqual(JSON.parse(productContent[0].text), product);
   assert.deepEqual(JSON.parse(requests[0].options.body), [{ url: `https://www.amazon.com/dp/${asin}`, zipcode: "90031" }]);
   assert.equal(product.deliveryScope, "zip_specific_estimate");
   assert.equal(product.deliveryText, "Free delivery Thursday");
@@ -162,7 +176,10 @@ test("Bright Data product preserves coupon and ZIP delivery; reviews are separat
     color: "Lilac Purple", size: "1 pack", price: 16.99, currency: "USD",
   }]);
   assert.deepEqual(product.reviewSample, []);
-  const { structuredContent: result } = await client.callTool({ name: "amazon_reviews", arguments: { asin, limit: 1 } });
+  const { structuredContent: result, content: reviewContent } = await client.callTool({
+    name: "amazon_reviews", arguments: { asin, limit: 1 },
+  });
+  assert.deepEqual(JSON.parse(reviewContent[0].text), result);
   assert.equal(JSON.parse(requests[3].options.body)[0].max_reviews, 1);
   assert.equal(result.reviews[0].body, "Compact charger");
   assert.equal(result.reviews[0].verifiedPurchase, true);
