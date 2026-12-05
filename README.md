@@ -92,8 +92,9 @@ The release workflow does not deploy or use a real provider key.
 | `amazon_reviews` | Review text for one ASIN (default 5, max 10). Use only when review text is needed. |
 
 Bright Data charges by output record; the adapter caps search and review requests.
-A scrape can take close to a minute; the server polls the existing job for up to
-90 seconds and never submits it again automatically. Delivery and coupons are
+A scrape can take more than a minute. The server allows up to 200 seconds to
+submit the job, check its progress, and download the results. It never submits
+the same job again automatically. Delivery and coupons are
 public estimates or offers, not a promise for a Prime account. Missing flags
 stay unknown, not false. A missing coupon
 doesn't rule out one Amazon shows to a signed-in shopper.

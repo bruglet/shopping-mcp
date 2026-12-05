@@ -98,7 +98,9 @@ test("Bright Data exposes only Amazon tools and caps keyword discovery", async (
   const asin = "B0B2MLRF93";
   const { client, requests } = await fixture(t, (url) => {
     if (url.pathname.endsWith("/trigger")) return Response.json({ snapshot_id: "sd_example" });
-    if (++polls === 1) return Response.json({ status: "running" }, { status: 202 });
+    if (url.pathname.includes("/progress/")) {
+      return Response.json({ status: ++polls === 1 ? "running" : "ready" });
+    }
     return Response.json([
       { asin, brand: "Anker", title_clean: "Anker Nano 30W", final_price: 15.99,
         sponsered: true, is_coupon: false, amazon_prime: true, rank_on_page: 4 },
@@ -113,7 +115,7 @@ test("Bright Data exposes only Amazon tools and caps keyword discovery", async (
   const { structuredContent: result } = await client.callTool({
     name: "amazon_search", arguments: { query: "Anker charger", zip: "90031" },
   });
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
   assert.equal(requests[0].url.origin, "https://api.brightdata.com");
   assert.equal(requests[0].url.searchParams.get("discover_by"), "keyword");
   assert.deepEqual(JSON.parse(requests[0].options.body),
@@ -140,6 +142,7 @@ test("Bright Data product preserves coupon and ZIP delivery; reviews are separat
     if (url.pathname.endsWith("/trigger")) {
       return Response.json({ snapshot_id: url.searchParams.get("dataset_id") === "gd_le8e811kzy4ggddlq" ? "sd_reviews" : "sd_product" });
     }
+    if (url.pathname.includes("/progress/")) return Response.json({ status: "ready" });
     return Response.json(url.pathname.endsWith("sd_reviews")
       ? [{ review_text: "Compact charger", review_header: "Helpful", rating: 5, is_verified: true, author_name: "Not needed" }]
       : [{ asin, title: "Full title", final_price: 15.99, zipcode: "90031",
@@ -160,10 +163,50 @@ test("Bright Data product preserves coupon and ZIP delivery; reviews are separat
   }]);
   assert.deepEqual(product.reviewSample, []);
   const { structuredContent: result } = await client.callTool({ name: "amazon_reviews", arguments: { asin, limit: 1 } });
-  assert.equal(JSON.parse(requests[2].options.body)[0].max_reviews, 1);
+  assert.equal(JSON.parse(requests[3].options.body)[0].max_reviews, 1);
   assert.equal(result.reviews[0].body, "Compact charger");
   assert.equal(result.reviews[0].verifiedPurchase, true);
   assert.equal(result.reviews[0].author_name, undefined);
+});
+
+test("Bright Data collects a product that becomes ready after the old poll limit", async (t) => {
+  let polls = 0;
+  let downloads = 0;
+  const asin = "B0B2MLRF93";
+  const { client, requests } = await fixture(t, (url) => {
+    switch (url.pathname) {
+      case "/datasets/v3/trigger":
+        return Response.json({ snapshot_id: "sd_product" });
+      case "/datasets/v3/progress/sd_product":
+        return Response.json({ status: ++polls <= 18 ? "running" : "ready" });
+      case "/datasets/v3/snapshot/sd_product":
+        if (polls <= 18) return Response.json({ status: "running" }, { status: 202 });
+        if (++downloads === 1) return Response.json({ status: "building" }, { status: 202 });
+        return Response.json([{ asin, title: "Anker Nano 30W", zipcode: "90031" }]);
+      default:
+        return assert.fail("unexpected upstream path");
+    }
+  });
+  const result = await client.callTool({ name: "amazon_product", arguments: { asin, zip: "90031" } });
+  assert.equal(result.structuredContent?.title, "Anker Nano 30W");
+  assert.equal(polls, 19);
+  assert.equal(downloads, 2);
+  assert.equal(requests.filter(({ options }) => options.method === "POST").length, 1);
+});
+
+test("Bright Data reports a failed job without downloading or resubmitting it", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const { client, requests } = await fixture(t, (url) => {
+    if (url.pathname.endsWith("/trigger")) return Response.json({ snapshot_id: "sd_failed" });
+    return Response.json({ status: "failed", error: apiKey });
+  });
+  const result = await client.callTool({ name: "amazon_product", arguments: { asin: "B0B2MLRF93" } });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /job failed/);
+  assert.deepEqual(requests.map(({ url }) => url.pathname), [
+    "/datasets/v3/trigger", "/datasets/v3/progress/sd_failed",
+  ]);
+  assert.doesNotMatch(JSON.stringify([result, warn.mock.calls[0]?.arguments]), new RegExp(apiKey));
 });
 
 test("Bright Data errors do not leak bodies or start a second job", async (t) => {

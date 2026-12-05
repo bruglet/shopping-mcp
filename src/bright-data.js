@@ -3,6 +3,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 export class ProviderError extends Error {}
 
 const origin = "https://api.brightdata.com/datasets/v3/";
+const collectionTimeoutMs = 200_000;
+const pollIntervalMs = 5_000;
 const products = "gd_l7q7dkf244hwjntr0";
 const reviews = "gd_le8e811kzy4ggddlq";
 const text = (v) => typeof v === "string" && v.trim() ? v : null;
@@ -28,7 +30,14 @@ export function createBrightDataProvider({ apiKey, fetchImpl = fetch, wait = sle
   if (!key) throw new Error("BRIGHT_DATA_API_KEY is required");
 
   async function collect(operation, datasetId, input, limit) {
-    const signal = AbortSignal.timeout(90_000);
+    const startedAt = performance.now();
+    const signal = AbortSignal.timeout(collectionTimeoutMs);
+    let id;
+    function diagnostic(details) {
+      return JSON.stringify({ provider: "bright-data", operation, snapshotId: id,
+        elapsedMs: Math.round(performance.now() - startedAt), ...details });
+    }
+
     async function request(path, body) {
       let response;
       try {
@@ -45,7 +54,7 @@ export function createBrightDataProvider({ apiKey, fetchImpl = fetch, wait = sle
         return null;
       }
       if (!response.ok) {
-        console.warn(JSON.stringify({ provider: "bright-data", operation, status: response.status }));
+        console.warn(diagnostic({ httpStatus: response.status }));
         await response.body?.cancel().catch(() => {});
         const message = {
           401: "Bright Data did not accept the configured API key.",
@@ -64,23 +73,44 @@ export function createBrightDataProvider({ apiKey, fetchImpl = fetch, wait = sle
       params.set("discover_by", "keyword");
     }
     const start = await request(`trigger?${params}`, limit === undefined ? [input] : { input: [input], limit_per_input: limit });
-    const id = start?.snapshot_id;
-    if (typeof id !== "string" || !/^sd_[a-z0-9]+$/i.test(id)) {
+    const snapshotId = start?.snapshot_id;
+    if (typeof snapshotId !== "string" || !/^sd_[a-z0-9]+$/i.test(snapshotId)) {
       throw new ProviderError("Bright Data did not return a valid job ID.");
     }
-    for (let i = 0; i < 17 && !signal.aborted; i++) {
-      try { await wait(5_000, undefined, { signal }); } catch {
-        throw new ProviderError("Bright Data's job timed out. It was not resubmitted.");
+    id = snapshotId;
+    let upstreamStatus = "submitted";
+    try {
+      while (!signal.aborted) {
+        await wait(pollIntervalMs, undefined, { signal });
+        if (upstreamStatus !== "ready") {
+          const progress = await request(`progress/${id}`);
+          if (progress === null) continue;
+          const status = progress?.status;
+          if (!["starting", "running", "building", "ready", "failed"].includes(status)) {
+            console.warn(diagnostic({ reason: "unexpected_progress" }));
+            throw new ProviderError("Bright Data returned an unrecognized job status.");
+          }
+          upstreamStatus = status;
+          if (status === "failed") {
+            console.warn(diagnostic({ upstreamStatus }));
+            throw new ProviderError("Bright Data's job failed. It was not resubmitted.");
+          }
+          if (status !== "ready") continue;
+        }
+        const snapshot = await request(`snapshot/${id}?format=json`);
+        if (snapshot === null || snapshot?.status === "building") continue;
+        const rows = Array.isArray(snapshot) ? snapshot : snapshot?.data;
+        if (!Array.isArray(rows) || (rows.length && rows.every((r) => r?.error))) {
+          console.warn(diagnostic({ upstreamStatus, reason: "missing_records" }));
+          throw new ProviderError("Bright Data could not collect records for this request.");
+        }
+        console.info(diagnostic({ upstreamStatus }));
+        return rows.filter((r) => r && !r.error);
       }
-      const snapshot = await request(`snapshot/${id}?format=json`);
-      if (snapshot === null || ["starting", "running", "building"].includes(snapshot?.status)) continue;
-      const rows = Array.isArray(snapshot) ? snapshot : snapshot?.data;
-      if (!Array.isArray(rows) || (rows.length && rows.every((r) => r?.error))) {
-        console.warn(JSON.stringify({ provider: "bright-data", operation, reason: "missing_records" }));
-        throw new ProviderError("Bright Data could not collect records for this request.");
-      }
-      return rows.filter((r) => r && !r.error);
+    } catch (err) {
+      if (!signal.aborted) throw err;
     }
+    console.warn(diagnostic({ upstreamStatus, reason: "timeout" }));
     throw new ProviderError("Bright Data's job timed out. It was not resubmitted.");
   }
 
