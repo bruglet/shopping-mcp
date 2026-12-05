@@ -113,6 +113,32 @@ test("out-of-credit error is sanitized and never retried", async (t) => {
   assert.equal(requests.length, 1);
 });
 
+test("unexpected upstream HTTP errors expose status without leaking request data", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const privateQuery = "private-search-phrase";
+  const asin = "B004YAVF8I";
+  const { client, requests } = await fixture(t, (url) => new Response(
+    `body should not leak: ${apiKey} ${privateQuery} ${asin}`,
+    url.pathname.endsWith("/search")
+      ? { status: 502, headers: { "x-request-id": "req-abc123" } }
+      : { status: 503, headers: { "x-request-id": apiKey, "cf-ray": "abc0123456789def-LAX" } },
+  ));
+  const search = await client.callTool({ name: "amazon_search", arguments: { query: privateQuery } });
+  const product = await client.callTool({ name: "amazon_product", arguments: { asin } });
+  assert.equal(search.isError, true);
+  assert.equal(product.isError, true);
+  assert.match(search.content[0].text, /HTTP 502/);
+  assert.match(product.content[0].text, /HTTP 503/);
+  assert.equal(requests.length, 2);
+  const logs = warn.mock.calls.map(({ arguments: [line] }) => JSON.parse(line));
+  assert.deepEqual(logs, [
+    { provider: "serpent", operation: "search", status: 502, requestId: "req-abc123" },
+    { provider: "serpent", operation: "product", status: 503, requestId: "abc0123456789def-LAX" },
+  ]);
+  assert.doesNotMatch(JSON.stringify({ search, product, logs }),
+    /mock-serpent-key|private-search-phrase|B004YAVF8I|body should not leak/);
+});
+
 test("HTTP rejects missing credentials, invalid origins and unsupported methods", async (t) => {
   const { base, requests, keyRequests } = await fixture(t, () => assert.fail("unexpected upstream call"), false);
   const mcp = new URL("mcp", base);

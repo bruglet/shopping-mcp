@@ -40,8 +40,13 @@ export function createSerpentProvider({ apiKey, fetchImpl = fetch }) {
       throw new ProviderError("Could not reach Serpent, or the request timed out. It was not retried.");
     }
     if (!res.ok) {
+      const requestId = ["x-request-id", "cf-ray"].map((name) => res.headers.get(name))
+        .find((id) => id && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(id) && !id.includes(apiKey.trim()));
+      console.warn(JSON.stringify({
+        provider: "serpent", operation: path.split("/").at(-1), status: res.status, requestId,
+      }));
       if (res.body) await res.body.cancel().catch(() => {});
-      throw new ProviderError(errors[res.status] ?? "Serpent could not complete the request.");
+      throw new ProviderError(errors[res.status] ?? `Serpent returned HTTP ${res.status}.`);
     }
     let data;
     try { data = await res.json(); } catch {
