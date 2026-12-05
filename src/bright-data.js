@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { ProviderError } from "./serpent.js";
+
+export class ProviderError extends Error {}
 
 const origin = "https://api.brightdata.com/datasets/v3/";
 const products = "gd_l7q7dkf244hwjntr0";
@@ -80,7 +81,6 @@ export function createBrightDataProvider({ apiKey, fetchImpl = fetch, wait = sle
   }
 
   return {
-    name: "bright-data",
     async search({ query, marketplace, zip, limit }) {
       const rows = await collect("search", products, { keyword: query, ...(zip ? { zipcode: zip } : {}) }, limit);
       return { provider: "bright-data", marketplace, query, limit,

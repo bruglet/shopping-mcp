@@ -58,7 +58,7 @@ jobs:
           trap 'docker logs shopping-mcp-ci || true; docker rm -f shopping-mcp-ci >/dev/null 2>&1 || true' EXIT
           docker run -d --name shopping-mcp-ci \
             -p 127.0.0.1:3000:3000 \
-            -e SERPENT_API_KEY=unused-ci-placeholder \
+            -e BRIGHT_DATA_API_KEY=unused-ci-placeholder \
             -e CF_ACCESS_TEAM_NAME=ci-example \
             -e CF_ACCESS_AUD="$(printf '%064d' 0)" \
             "$IMAGE_TAG"

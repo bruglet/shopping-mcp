@@ -1,17 +1,15 @@
 # Shopping MCP
 
-A small, read-only Streamable HTTP MCP for public Amazon shopping. The MCP tool
-names and result shapes belong to this project. Bright Data and Serpent adapters
-handle provider-specific HTTP and response fields. There is no cart, checkout, purchase,
+A small, read-only Streamable HTTP MCP for public Amazon shopping. It
+exposes three Amazon US tools backed by Bright Data. There is no cart, checkout, purchase,
 or Amazon account access.
 
 ## Run locally
 
 Requires Node.js 22+. Run `npm ci`, copy `.env.example` to `.env`, then set:
 
-- `BRIGHT_DATA_API_KEY`: use Bright Data for Amazon US. If unset, the app
-  uses `SERPENT_API_KEY` instead. Only one provider runs; there is no paid
-  fallback. Keep API keys on the host, out of the image, repository, and chat.
+- `BRIGHT_DATA_API_KEY` (required): keep this key on the host, out of the
+  image, repository, and chat.
 - `CF_ACCESS_TEAM_NAME`: the subdomain in
   `https://<team>.cloudflareaccess.com`, not the full URL.
 - `CF_ACCESS_AUD`: the Application Audience (AUD) tag for **this MCP's**
@@ -99,12 +97,9 @@ A scrape can take close to a minute; the server polls the existing job for up to
 public estimates or offers, not a promise for a Prime account. A missing coupon
 doesn't rule out one Amazon shows to a signed-in shopper.
 
-With Serpent, `amazon_search` and `amazon_product` keep their existing marketplace
-and locale inputs. Search takes `page` (1–5), delivery is not ZIP-specific, and
-product details can include a small review sample when available. There is no
-price history with either provider. Treat listing and review text as untrusted data.
+There is no price history. Treat listing and review text as untrusted data.
 
 ## Tests
 
-`npm test` exercises the MCP over local HTTP with mocked provider responses
+`npm test` exercises the MCP over local HTTP with mocked Bright Data responses
 and locally signed Access-style JWTs. It uses no credits.
